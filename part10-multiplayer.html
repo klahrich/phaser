@@ -8,6 +8,16 @@
     <style type="text/css">
         body {
             margin: 0;
+            padding: 0;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            background-color: #333;
+        }
+        canvas {
+            display: block;
+            margin: 0 auto;
         }
     </style>
 </head>
@@ -163,12 +173,29 @@ class GameScene extends Phaser.Scene {
         this.lifelostSound = this.sound.add('lifelost');
         
         // Add host status text
-        this.hostText = this.add.text(16, 60, isHost() ? 'You are the host' : 'You are a client', { 
-            fontSize: '24px', 
+        this.hostText = this.add.text(16, 60, isHost() ? 'You are the host' : 'You are a client', {
+            fontSize: '24px',
             fill: '#fff',
             backgroundColor: isHost() ? '#00aa00' : '#0000aa',
             padding: { x: 10, y: 5 }
         });
+        
+        // Add restart button (only visible to host)
+        if (isHost()) {
+            this.restartButton = this.add.text(this.screenWidth - 150, 60, 'Restart Game', {
+                fontSize: '20px',
+                fill: '#fff',
+                backgroundColor: '#aa0000',
+                padding: { x: 10, y: 5 }
+            });
+            this.restartButton.setInteractive({ useHandCursor: true });
+            this.restartButton.on('pointerdown', () => this.restartGame());
+            this.restartButton.on('pointerover', () => this.restartButton.setStyle({ fill: '#ff0' }));
+            this.restartButton.on('pointerout', () => this.restartButton.setStyle({ fill: '#fff' }));
+        }
+        
+        // We'll check for restart events in the update method instead
+        this.lastRestartSignal = null;
     }
     
     createAnimations() {
@@ -405,7 +432,11 @@ class GameScene extends Phaser.Scene {
                 stars: starsState,
                 bombs: bombsState,
                 gifts: giftsState,
-                platforms: platformsState
+                platforms: platformsState,
+                playerScores: this.players.map(player => ({
+                    id: player.state.id,
+                    score: player.score
+                }))
             });
         } else {
             // Clients update their local game state based on host state
@@ -432,6 +463,13 @@ class GameScene extends Phaser.Scene {
                         player.sprite.anims.play(`right${player.animPrefix}`, true);
                     } else {
                         player.sprite.anims.play(`turn${player.animPrefix}`);
+                    }
+                    
+                    // Update score from state
+                    const score = player.state.getState("score");
+                    if (score !== undefined && player.score !== score) {
+                        player.score = score;
+                        player.scoreText.setText(`${player.name}: ${player.score}`);
                     }
                 }
             }
@@ -479,6 +517,18 @@ class GameScene extends Phaser.Scene {
                 // Update platforms
                 if (gameState.platforms && gameState.platforms.length > 0) {
                     this.updatePlatformsFromState(gameState.platforms);
+                }
+                
+                // Update player scores from game state
+                if (gameState.playerScores && gameState.playerScores.length > 0) {
+                    this.updatePlayerScoresFromState(gameState.playerScores);
+                }
+                
+                // Check for restart signal
+                const restartSignal = Playroom.getState("gameRestart");
+                if (restartSignal && restartSignal !== this.lastRestartSignal) {
+                    this.lastRestartSignal = restartSignal;
+                    this.handleGameRestart();
                 }
             }
         }
@@ -786,6 +836,114 @@ class GameScene extends Phaser.Scene {
                 child.enableBody(true, child.x, 0, true, true);
             });
         }
+    }
+    
+    // Restart game functionality
+    restartGame() {
+        if (isHost()) {
+            // Signal all clients to restart
+            Playroom.setState("gameRestart", Date.now());
+            
+            // Handle restart on host
+            this.handleGameRestart();
+            
+            // Reset the restart signal after a short delay
+            this.time.delayedCall(2000, () => {
+                Playroom.setState("gameRestart", null);
+            });
+        }
+    }
+    
+    handleGameRestart() {
+        // Display restart notification
+        const restartText = this.add.text(this.screenWidth / 2, this.screenHeight / 2, 'Game Restarted!', {
+            fontSize: '48px',
+            fill: '#fff',
+            backgroundColor: '#000',
+            padding: { x: 20, y: 10 }
+        }).setOrigin(0.5);
+        
+        // Clear all gifts
+        this.gifts.clear(true, true);
+        
+        // Clear all bombs
+        this.bombs.clear(true, true);
+        
+        // Reset all stars
+        this.stars.clear(true, true);
+        this.stars = this.physics.add.group({
+            key: 'star',
+            repeat: 20,
+            setXY: { x: 12, y: 0, stepX: 70 }
+        });
+        
+        this.stars.children.iterate((child) => {
+            child.setBounceY(Phaser.Math.FloatBetween(0.1, 0.2));
+        });
+        
+        // Add collider between stars and platforms
+        this.physics.add.collider(this.stars, this.platforms);
+        
+        // Reset player positions and scores
+        for (const player of this.players) {
+            // Reset position
+            player.sprite.setPosition(100 + (this.players.indexOf(player) * 100), 450);
+            player.sprite.setVelocity(0, 0);
+            this.resetTint(player.sprite);
+            
+            // Reset score
+            player.score = 0;
+            player.scoreText.setText(`${player.name}: ${player.score}`);
+            this.resetText(player.scoreText);
+            
+            // Sync player score and position
+            player.state.setState("score", player.score);
+            player.state.setState("position", {
+                x: player.sprite.x,
+                y: player.sprite.y
+            });
+            
+            // Re-add all necessary colliders and overlaps
+            this.physics.add.collider(player.sprite, this.platforms);
+            this.physics.add.overlap(player.sprite, this.stars, this.collectStar, null, this);
+            
+            // Re-add bomb and gift colliders
+            this.physics.add.collider(player.sprite, this.bombs, this.hitBomb, null, this);
+            this.physics.add.collider(player.sprite, this.gifts, this.collectGift, null, this);
+        }
+        
+        // Reset counters
+        if (isHost()) {
+            this.nextGiftId = 0;
+            this.nextBombId = 0;
+        }
+        
+        // Remove notification after a delay
+        this.time.delayedCall(2000, () => {
+            restartText.destroy();
+        });
+    }
+    
+    updatePlayerScoresFromState(playerScores) {
+        // Update player scores based on the game state
+        playerScores.forEach(scoreData => {
+            const player = this.players.find(p => p.state.id === scoreData.id);
+            if (player && player.score !== scoreData.score) {
+                // Only update if score has changed
+                const oldScore = player.score;
+                player.score = scoreData.score;
+                player.scoreText.setText(`${player.name}: ${player.score}`);
+                
+                // Add visual feedback if score changed
+                if (scoreData.score > oldScore) {
+                    player.scoreText.setBackgroundColor("rgba(0, 255, 0, 0.3)");
+                    this.time.delayedCall(1000, () => this.resetText(player.scoreText), [], this);
+                } else if (scoreData.score < oldScore) {
+                    player.scoreText.setBackgroundColor("rgba(255, 0, 0, 0.3)");
+                    this.time.delayedCall(1000, () => this.resetText(player.scoreText), [], this);
+                }
+            }
+        });
     }
 }
 
