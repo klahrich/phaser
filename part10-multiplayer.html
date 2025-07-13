@@ -326,6 +326,7 @@ class GameScene extends Phaser.Scene {
             this.resetStars();
             this.resetPlayers();
             this.resetBombs();
+            this.resetGifts();
             
             // Sync game state
             const starsState = this.stars.getChildren().map(star => ({
@@ -599,6 +600,14 @@ class GameScene extends Phaser.Scene {
         this.bombs.children.iterate((bomb) => {
             if (bomb.y >= 800) {
                 bomb.disableBody(true, true);
+            }
+        });
+    }
+    
+    resetGifts() {
+        this.gifts.children.iterate((gift) => {
+            if (gift.y >= 800) {
+                gift.disableBody(true, true);
             }
         });
     }
