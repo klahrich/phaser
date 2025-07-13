@@ -65,6 +65,9 @@ class GameScene extends Phaser.Scene {
         // Player sprites and animations
         this.playerSprites = ['dude', 'dude2'];
         this.playerColors = [0xffffff, 0xff9999, 0x99ff99, 0x9999ff];
+        // Unique ID counters for gifts and bombs
+        this.nextGiftId = 0;
+        this.nextBombId = 0;
     }
     
     preload() {
@@ -374,6 +377,7 @@ class GameScene extends Phaser.Scene {
             }));
             
             const bombsState = this.bombs.getChildren().map(bomb => ({
+                id: bomb.id, // Include unique ID
                 x: bomb.x,
                 y: bomb.y,
                 velocityX: bomb.body.velocity.x,
@@ -381,6 +385,7 @@ class GameScene extends Phaser.Scene {
             }));
             
             const giftsState = this.gifts.getChildren().map(gift => ({
+                id: gift.id, // Include unique ID
                 x: gift.x,
                 y: gift.y,
                 velocityX: gift.body.velocity.x,
@@ -523,14 +528,26 @@ class GameScene extends Phaser.Scene {
             bomb.destroy();
         }
         
-        // Update existing bombs
+        // Update existing bombs and create/remove based on host state
         const bombs = this.bombs.getChildren();
-        bombsState.forEach((bombState, index) => {
-            let bomb;
-            if (index < bombs.length) {
-                bomb = bombs[index];
-            } else {
+        const bombsStateMap = new Map(bombsState.map(bomb => [bomb.id, bomb]));
+
+        // Remove bombs that no longer exist on the host
+        for (let i = bombs.length - 1; i >= 0; i--) {
+            const bomb = bombs[i];
+            if (!bombsStateMap.has(bomb.id)) {
+                bomb.destroy();
+            }
+        }
+
+        // Update existing bombs or create new ones
+        bombsState.forEach(bombState => {
+            let bomb = bombs.find(b => b.id === bombState.id);
+
+            // If bomb doesn't exist, create it
+            if (!bomb) {
                 bomb = this.bombs.create(bombState.x, bombState.y, 'bomb');
+                bomb.id = bombState.id; // Assign the unique ID
                 bomb.setBounce(1);
                 bomb.setCollideWorldBounds(true);
                 bomb.allowGravity = false;
@@ -540,6 +557,7 @@ class GameScene extends Phaser.Scene {
                 }
             }
             
+            // Update position and velocity
             bomb.x = bombState.x;
             bomb.y = bombState.y;
             bomb.body.velocity.x = bombState.velocityX;
@@ -554,14 +572,26 @@ class GameScene extends Phaser.Scene {
             gift.destroy();
         }
         
-        // Update existing gifts
+        // Update existing gifts and create/remove based on host state
         const gifts = this.gifts.getChildren();
-        giftsState.forEach((giftState, index) => {
-            let gift;
-            if (index < gifts.length) {
-                gift = gifts[index];
-            } else {
+        const giftsStateMap = new Map(giftsState.map(gift => [gift.id, gift]));
+
+        // Remove gifts that no longer exist on the host
+        for (let i = gifts.length - 1; i >= 0; i--) {
+            const gift = gifts[i];
+            if (!giftsStateMap.has(gift.id)) {
+                gift.destroy();
+            }
+        }
+
+        // Update existing gifts or create new ones
+        giftsState.forEach(giftState => {
+            let gift = gifts.find(g => g.id === giftState.id);
+
+            // If gift doesn't exist, create it
+            if (!gift) {
                 gift = this.gifts.create(giftState.x, giftState.y, 'gift');
+                gift.id = giftState.id; // Assign the unique ID
                 gift.setBounce(0.75);
                 gift.setCollideWorldBounds(true);
                 gift.allowGravity = true;
@@ -571,6 +601,7 @@ class GameScene extends Phaser.Scene {
                 }
             }
             
+            // Update position and velocity
             gift.x = giftState.x;
             gift.y = giftState.y;
             gift.body.velocity.x = giftState.velocityX;
@@ -587,6 +618,9 @@ class GameScene extends Phaser.Scene {
         gift.setVelocity(Phaser.Math.Between(-100, 100), 10);
         gift.allowGravity = true;
         
+        // Assign a unique ID
+        gift.id = this.nextGiftId++;
+        
         // Add horizontal drag to slow down gifts over time
         gift.body.setDrag(5, 0);
     }
@@ -598,6 +632,9 @@ class GameScene extends Phaser.Scene {
         bomb.setCollideWorldBounds(true);
         bomb.setVelocity(Phaser.Math.Between(-200, 200), 20);
         bomb.allowGravity = false;
+        
+        // Assign a unique ID
+        bomb.id = this.nextBombId++;
     }
     
     collectStar(playerSprite, star) {
@@ -631,14 +668,14 @@ class GameScene extends Phaser.Scene {
             this.time.delayedCall(1000, () => this.resetText(player.scoreText), [], this);
         }
         
-        gift.disableBody(true, true);
+        gift.destroy(); // Destroy instead of disable
         this.sound.play('bonus');
         playerSprite.setTint(0xaaffaa);
         this.time.delayedCall(1000, () => this.resetTint(playerSprite), [], this);
     }
     
     hitBomb(playerSprite, bomb) {
-        bomb.disableBody(true, true);
+        bomb.destroy(); // Destroy instead of disable
         
         playerSprite.setTint(0xff0000);
         this.time.delayedCall(1500, () => this.resetTint(playerSprite), [], this);
@@ -707,20 +744,29 @@ class GameScene extends Phaser.Scene {
     }
     
     resetBombs() {
-        this.bombs.children.iterate((bomb) => {
+        // Iterate backward to safely remove bombs
+        const bombs = this.bombs.getChildren();
+        for (let i = bombs.length - 1; i >= 0; i--) {
+            const bomb = bombs[i];
             if (bomb.y >= 800) {
-                bomb.disableBody(true, true);
+                bomb.destroy(); // Destroy instead of disable
             }
-        });
+        }
     }
     
     resetGifts() {
-        this.gifts.children.iterate((gift) => {
+        // Iterate backward to safely remove gifts
+        const gifts = this.gifts.getChildren();
+        for (let i = gifts.length - 1; i >= 0; i--) {
+            const gift = gifts[i];
+            
+            // Check if gift is off-screen first
             if (gift.y >= 800) {
-                gift.disableBody(true, true);
+                gift.destroy(); // Destroy instead of disable
+                continue; // Move to the next iteration after destroying
             }
             
-            // Apply additional drag to gifts that are on the ground
+            // Apply additional drag to gifts that are on the ground (only if not destroyed)
             // This will make them stop sliding horizontally
             if (gift.body.touching.down || gift.body.blocked.down) {
                 // Reduce horizontal velocity by 5% each frame when on ground
@@ -731,7 +777,7 @@ class GameScene extends Phaser.Scene {
                     gift.body.velocity.x = 0;
                 }
             }
-        });
+        }
     }
     
     resetStars() {
