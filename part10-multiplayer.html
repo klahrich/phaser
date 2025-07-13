@@ -485,6 +485,9 @@ class GameScene extends Phaser.Scene {
         gift.setCollideWorldBounds(true);
         gift.setVelocity(Phaser.Math.Between(-100, 100), 10);
         gift.allowGravity = true;
+        
+        // Add horizontal drag to slow down gifts over time
+        gift.body.setDrag(5, 0);
     }
     
     spawnBomb() {
@@ -608,6 +611,18 @@ class GameScene extends Phaser.Scene {
         this.gifts.children.iterate((gift) => {
             if (gift.y >= 800) {
                 gift.disableBody(true, true);
+            }
+            
+            // Apply additional drag to gifts that are on the ground
+            // This will make them stop sliding horizontally
+            if (gift.body.touching.down || gift.body.blocked.down) {
+                // Reduce horizontal velocity by 5% each frame when on ground
+                gift.body.velocity.x *= 0.95;
+                
+                // If velocity is very small, just stop it completely
+                if (Math.abs(gift.body.velocity.x) < 5) {
+                    gift.body.velocity.x = 0;
+                }
             }
         });
     }
