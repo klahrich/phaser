@@ -108,15 +108,15 @@ class GameScene extends Phaser.Scene {
         this.cursors = this.input.keyboard.createCursorKeys();
         
         // Stars
-        this.stars = this.physics.add.group();
+        this.stars = this.physics.add.group({
+            key: 'star',
+            repeat: 20,
+            setXY: { x: 12, y: 0, stepX: 70 }
+        });
         
-        // Create stars manually with explicit physics properties
-        for (let i = 0; i < 21; i++) {
-            const star = this.stars.create(12 + (i * 70), 0, 'star');
-            star.setBounceY(Phaser.Math.FloatBetween(0.1, 0.2));
-            star.body.setAllowGravity(true);
-            star.setCollideWorldBounds(true);
-        }
+        this.stars.children.iterate((child) => {
+            child.setBounceY(Phaser.Math.FloatBetween(0.1, 0.2));
+        });
         
         // Add collider between stars and platforms
         this.physics.add.collider(this.stars, this.platforms);
@@ -331,8 +331,6 @@ class GameScene extends Phaser.Scene {
             const starsState = this.stars.getChildren().map(star => ({
                 x: star.x,
                 y: star.y,
-                velocityX: star.body.velocity.x,
-                velocityY: star.body.velocity.y,
                 active: star.active,
                 visible: star.visible
             }));
@@ -405,17 +403,9 @@ class GameScene extends Phaser.Scene {
             if (index < stars.length) {
                 stars[index].x = starState.x;
                 stars[index].y = starState.y;
-                
-                // Apply velocity from host
-                if (starState.velocityX !== undefined && starState.velocityY !== undefined) {
-                    stars[index].body.velocity.x = starState.velocityX;
-                    stars[index].body.velocity.y = starState.velocityY;
-                }
-                
                 if (starState.active !== stars[index].active) {
                     if (starState.active) {
                         stars[index].enableBody(true, starState.x, starState.y, true, true);
-                        stars[index].body.setAllowGravity(true);
                     } else {
                         stars[index].disableBody(true, true);
                     }
@@ -614,26 +604,10 @@ class GameScene extends Phaser.Scene {
     }
     
     resetStars() {
-        // Only reset stars if they're all collected, not if they all fell out of bounds
         if (this.stars.countActive(true) === 0) {
-            // Check if any stars were collected (not just fell out of bounds)
-            const anyStarsCollected = this.players.some(player => player.score > 0);
-            
-            if (anyStarsCollected) {
-                this.stars.children.iterate((child) => {
-                    child.enableBody(true, child.x, 0, true, true);
-                    child.body.setAllowGravity(true);
-                });
-            } else {
-                // If no stars were collected, wait a bit before respawning them
-                // to avoid immediate respawn of stars that fell out of bounds
-                this.time.delayedCall(1000, () => {
-                    this.stars.children.iterate((child) => {
-                        child.enableBody(true, child.x, 0, true, true);
-                        child.body.setAllowGravity(true);
-                    });
-                }, [], this);
-            }
+            this.stars.children.iterate((child) => {
+                child.enableBody(true, child.x, 0, true, true);
+            });
         }
     }
 }
@@ -647,7 +621,7 @@ const config = {
         default: 'arcade',
         arcade: {
             gravity: { y: 300 },
-            debug: true  // Enable debug to see physics bodies
+            debug: false
         }
     },
     scene: [GameScene]
