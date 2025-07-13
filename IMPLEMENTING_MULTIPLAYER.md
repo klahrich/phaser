@@ -322,3 +322,23 @@ When implementing multiplayer with physics:
    - Test with multiple clients
 
 By following these guidelines, you can successfully implement multiplayer functionality in your Phaser games while maintaining smooth gameplay and consistent physics across all players.
+
+## Recent Implementation Details
+
+This section details recent improvements made to the multiplayer implementation, focusing on platform synchronization and player sprite consistency.
+
+### Platform Synchronization
+
+To address issues with moving platforms becoming out of sync between the host and clients, the authoritative platform state is now synchronized from the host.
+
+-   **Host-side:** In the `update()` loop, the host iterates through all platform objects, extracts their current `x`, `y` positions, and `body.velocity.x`, `body.velocity.y`. This data is compiled into a `platforms` array within the main game state object, which is then broadcast to all clients using `Playroom.setState("gameState", {...})`.
+
+-   **Client-side:** Clients receive the updated `gameState`. In their `update()` loop, they check for the presence of `gameState.platforms`. If available, a dedicated `updatePlatformsFromState` method is called. This method iterates through the local platform objects and updates their positions by smoothly interpolating towards the received host positions using `Phaser.Math.Linear(currentPos, targetPos, 0.3)`. To ensure accurate collision detection after interpolation, the platform's physics `body.position` is explicitly updated to match the interpolated sprite position. The velocity is applied directly from the host state.
+
+### Player Sprite Consistency
+
+To ensure players have consistent sprites ('dude' or 'dude2') across all machines, the host now manages and synchronizes a global mapping of player IDs to sprite keys.
+
+-   **Host-side:** In the `addPlayer` function, when a new player joins, the host determines the `spriteKey` based on the local player count (the first player gets 'dude', subsequent players get 'dude2'). This `spriteKey` is stored in a global `playerSpriteMapping` object, keyed by the player's unique `playerState.id`. The `playerSpriteMapping` is then synchronized to all clients using `Playroom.setState("playerSpriteMapping", playerSpriteMapping)`. The host also ensures this mapping is included in the main game state synchronization in the `update()` loop.
+
+-   **Client-side:** Clients receive the `playerSpriteMapping` via state synchronization. In their `update()` loop, they iterate through their local player objects. For each player, they retrieve the assigned `spriteKey` from the `playerSpriteMapping` using the player's `playerState.id`. If the assigned `spriteKey` is different from the player's current sprite texture key (`player.sprite.texture.key`), the client updates the sprite's texture using `player.sprite.setTexture(assignedSpriteKey)`. The `animPrefix` used for animations is then dynamically set based on the player's *current* sprite texture key ('dude' results in '', 'dude2' results in '2'). This ensures animations correctly correspond to the displayed sprite.

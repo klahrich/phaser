@@ -17,6 +17,9 @@
 // Import PlayroomKit functions
 const { onPlayerJoin, insertCoin, isHost, myPlayer } = Playroom;
 
+// Global player sprite mapping
+let playerSpriteMapping = {};
+
 // Game scene class
 class GameScene extends Phaser.Scene {
     constructor() {
@@ -213,46 +216,78 @@ class GameScene extends Phaser.Scene {
         // Get player profile
         const profile = playerState.getProfile();
         const playerName = profile.name || `Player ${this.players.length + 1}`;
-        const playerIndex = this.players.length;
-        const spriteKey = this.playerSprites[playerIndex % this.playerSprites.length];
-        
+        const playerIndex = this.players.length; // Index in the local players array
+        const playerId = playerState.id; // Unique player ID from PlayroomKit
+
+        let spriteKey;
+
+        if (isHost()) {
+            // Host assigns the sprite key based on the order players join the host's game
+            spriteKey = playerIndex === 0 ? 'dude' : 'dude2';
+
+            // Store the assigned sprite key in the global mapping
+            playerSpriteMapping[playerId] = spriteKey;
+
+            // Synchronize the mapping to all clients
+            Playroom.setState("playerSpriteMapping", playerSpriteMapping);
+
+            console.log(`Host: Assigned sprite ${spriteKey} to player ${playerId} (index ${playerIndex})`);
+
+        } else {
+            // On clients, get the sprite from the global mapping if available
+            const mapping = Playroom.getState("playerSpriteMapping");
+            if (mapping && mapping[playerId]) {
+                 spriteKey = mapping[playerId];
+                 console.log(`Client: Using sprite ${spriteKey} for player ${playerId} from mapping`);
+            } else {
+                // If mapping not yet available, use a default. This will be updated by state sync.
+                spriteKey = 'dude';
+                console.log(`Client: Mapping not available for player ${playerId}, using default ${spriteKey}`);
+            }
+        }
+
         // Create player sprite
         const x = 100 + (playerIndex * 100);
         const y = 450;
         const sprite = this.physics.add.sprite(x, y, spriteKey);
-        
+
         // Set player physics properties
         sprite.setBounce(0.2);
         sprite.setCollideWorldBounds(true);
-        
+
         // Add colliders
         this.physics.add.collider(sprite, this.platforms);
         this.physics.add.overlap(sprite, this.stars, this.collectStar, null, this);
         this.physics.add.collider(sprite, this.bombs, this.hitBomb, null, this);
         this.physics.add.collider(sprite, this.gifts, this.collectGift, null, this);
-        
+
         // Create score text
         const scoreX = playerIndex === 0 ? 16 : (this.screenWidth - 200);
         const scoreText = this.add.text(scoreX, 16, `${playerName}: 0`, { fontSize: '32px', fill: '#000' });
         scoreText.setStroke("black", 1);
-        
-        // Add player to players array
+
+        // Determine animation prefix based on the sprite key
+        const animPrefix = spriteKey === 'dude' ? '' : '2';
+
+        // Log the player creation for debugging
+        console.log(`Created player with sprite: ${spriteKey}, animPrefix: ${animPrefix}`);
+
         this.players.push({
             sprite,
             state: playerState,
             score: 0,
             scoreText,
             name: playerName,
-            animPrefix: playerIndex % 2 === 0 ? '' : '2'
+            animPrefix: animPrefix // Store the initial animPrefix
         });
-        
+
         // Handle player quitting
         playerState.onQuit(() => {
             sprite.destroy();
             scoreText.destroy();
             this.players = this.players.filter(p => p.state !== playerState);
         });
-        
+
         // If this is the local player, set up input handling
         if (playerState === myPlayer()) {
             // Initialize player input state
@@ -289,6 +324,8 @@ class GameScene extends Phaser.Scene {
         
         // Host handles physics and state synchronization
         if (isHost()) {
+            // Update the sprite mapping if needed
+            Playroom.setState("playerSpriteMapping", playerSpriteMapping);
             // Update player movements based on input
             for (const player of this.players) {
                 const input = player.state.getState("input") || {};
@@ -350,11 +387,20 @@ class GameScene extends Phaser.Scene {
                 velocityY: gift.body.velocity.y
             }));
             
+            // Add platform state
+            const platformsState = this.platforms.getChildren().map(platform => ({
+                x: platform.x,
+                y: platform.y,
+                velocityX: platform.body.velocity.x,
+                velocityY: platform.body.velocity.y
+            }));
+            
             // Set global game state
             Playroom.setState("gameState", {
                 stars: starsState,
                 bombs: bombsState,
-                gifts: giftsState
+                gifts: giftsState,
+                platforms: platformsState
             });
         } else {
             // Clients update their local game state based on host state
@@ -364,6 +410,14 @@ class GameScene extends Phaser.Scene {
                     // Smoothly interpolate to the target position
                     player.sprite.x = Phaser.Math.Linear(player.sprite.x, position.x, 0.3);
                     player.sprite.y = Phaser.Math.Linear(player.sprite.y, position.y, 0.3);
+                    
+                    // Get the sprite key from player state
+                    const spriteKey = player.state.getState("spriteKey");
+                    
+                    // Update the animation prefix based on the sprite key
+                    if (spriteKey) {
+                        player.animPrefix = spriteKey === 'dude' ? '' : '2';
+                    }
                     
                     // Update animations based on movement
                     const input = player.state.getState("input") || {};
@@ -379,6 +433,28 @@ class GameScene extends Phaser.Scene {
             
             // Update game objects based on host state
             const gameState = Playroom.getState("gameState");
+            
+            // Update player sprite mapping from host state
+            const mapping = Playroom.getState("playerSpriteMapping");
+            if (mapping) {
+                playerSpriteMapping = mapping;
+
+                // Update player sprites based on the mapping
+                for (const player of this.players) {
+                    const playerId = player.state.id;
+                    const assignedSpriteKey = playerSpriteMapping[playerId];
+
+                    if (assignedSpriteKey && player.sprite.texture.key !== assignedSpriteKey) {
+                        // If the assigned sprite key is different from the current one, update the texture
+                        player.sprite.setTexture(assignedSpriteKey);
+                        console.log(`Client: Updated sprite texture for player ${playerId} to ${assignedSpriteKey}`);
+                    }
+
+                    // Always update animation prefix based on the current sprite key
+                    player.animPrefix = player.sprite.texture.key === 'dude' ? '' : '2';
+                }
+            }
+
             if (gameState) {
                 // Update stars
                 if (gameState.stars && gameState.stars.length > 0) {
@@ -394,8 +470,33 @@ class GameScene extends Phaser.Scene {
                 if (gameState.gifts && gameState.gifts.length > 0) {
                     this.updateGiftsFromState(gameState.gifts);
                 }
+                
+                // Update platforms
+                if (gameState.platforms && gameState.platforms.length > 0) {
+                    this.updatePlatformsFromState(gameState.platforms);
+                }
             }
         }
+    }
+    
+    updatePlatformsFromState(platformsState) {
+        const platforms = this.platforms.getChildren();
+        platformsState.forEach((platformState, index) => {
+            if (index < platforms.length) {
+                // Smoothly interpolate to the target position
+                platforms[index].x = Phaser.Math.Linear(platforms[index].x, platformState.x, 0.3);
+                platforms[index].y = Phaser.Math.Linear(platforms[index].y, platformState.y, 0.3);
+                
+                // Update velocity directly (no need to interpolate)
+                platforms[index].body.velocity.x = platformState.velocityX;
+                platforms[index].body.velocity.y = platformState.velocityY;
+                
+                // Update the physics body position to match the sprite position
+                // This prevents players from sinking into platforms
+                platforms[index].body.position.x = platforms[index].x - platforms[index].width / 2;
+                platforms[index].body.position.y = platforms[index].y - platforms[index].height / 2;
+            }
+        });
     }
     
     updateStarsFromState(starsState) {
@@ -542,7 +643,13 @@ class GameScene extends Phaser.Scene {
         playerSprite.setTint(0xff0000);
         this.time.delayedCall(1500, () => this.resetTint(playerSprite), [], this);
         
-        playerSprite.anims.play(`turn${playerSprite === this.players[0]?.sprite ? '' : '2'}`);
+        // Get the correct animation prefix for this sprite
+        const playerForAnim = this.players.find(p => p.sprite === playerSprite);
+        if (playerForAnim) {
+            playerSprite.anims.play(`turn${playerForAnim.animPrefix}`);
+        } else {
+            playerSprite.anims.play('turn');
+        }
         this.sound.play('hitbomb');
         
         // Find the player that hit the bomb
