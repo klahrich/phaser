@@ -1,0 +1,15 @@
+As a side hobby, I’ve been building a game for my daughters (5 and 7) - a simple platformer where you collect stars and dodge bombs. 
+
+The secret goal? Sneakily get them to write code one day 😂
+
+But first, I just have them suggest ideas: multiplayer, moving platforms, birthday gifts that pop up randomly. Basically, they're the PMs! 
+
+I’ve tried a bunch of game engines (Unity, Godot...), but most were overkill. The latest one I liked is Phaser — it’s JavaScript-based and surprisingly quick to prototype with.
+
+I also tried "vibe coding" some features with AI, but honestly... it wasn’t fun. Clicking "approve" over and over doesn’t look very cool in front of your kids 😅
+So now I treat AI like a coding assistant - but I remain in the driver’s seat.
+
+My latest adventure was networked multiplayer. TL;DR: it’s hard, and it’s not working well. Even with libraries like PlayroomKit and Colyseus, keeping player states in sync is a minefield of edge cases and bugs.
+
+So the search continues — and I think I’ve found something better.
+Updates coming soon...

@@ -64,6 +64,7 @@ class GameScene extends Phaser.Scene {
         this.stars = null;
         this.bombs = null;
         this.gifts = null;
+        this.bullets = null;
         this.platforms = null;
         this.cursors = null;
         this.scoreTexts = {};
@@ -71,6 +72,8 @@ class GameScene extends Phaser.Scene {
         // Audio
         this.music = null;
         this.lifelostSound = null;
+        this.shootSound = null;
+        this.bulletHitSound = null;
         
         // Player sprites and animations
         this.playerSprites = ['dude', 'dude2'];
@@ -78,6 +81,11 @@ class GameScene extends Phaser.Scene {
         // Unique ID counters for gifts and bombs
         this.nextGiftId = 0;
         this.nextBombId = 0;
+        this.nextBulletId = 0;
+        
+        // Bullet cooldown in milliseconds
+        this.bulletCooldown = 1000;
+        this.locallyDestroyedBullets = new Set();
     }
     
     preload() {
@@ -86,6 +94,7 @@ class GameScene extends Phaser.Scene {
         this.load.image('star', 'assets/star.png');
         this.load.image('bomb', 'assets/bomb.png');
         this.load.image('gift', 'assets/gift.png');
+        this.load.image('bullet', 'assets/laser02.png');
         this.load.spritesheet('dude', 'assets/dude.png', { frameWidth: 32, frameHeight: 48 });
         this.load.spritesheet('dude2', 'assets/dude2.png', { frameWidth: 32, frameHeight: 48 });
         this.load.audio('theme1', 'assets/game-music-loop.mp3');
@@ -93,6 +102,8 @@ class GameScene extends Phaser.Scene {
         this.load.audio('bonus', 'assets/bonus.mp3');
         this.load.audio('hitbomb', 'assets/ouch.mp3');
         this.load.audio('lifelost', 'assets/life-lost.mp3');
+        this.load.audio('shoot', 'assets/laser-bolt.mp3');
+        this.load.audio('bullethit', 'assets/bullet-hit.mp3');
     }
     
     create() {
@@ -122,6 +133,8 @@ class GameScene extends Phaser.Scene {
         
         // Set up input
         this.cursors = this.input.keyboard.createCursorKeys();
+        // Make sure space key is included
+        this.cursors.space = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE);
         
         // Stars
         this.stars = this.physics.add.group({
@@ -137,13 +150,20 @@ class GameScene extends Phaser.Scene {
         // Add collider between stars and platforms
         this.physics.add.collider(this.stars, this.platforms);
         
-        // Bombs and gifts
+        // Bombs, gifts, and bullets
         this.bombs = this.physics.add.group();
         this.gifts = this.physics.add.group();
+        this.bullets = this.physics.add.group({
+            defaultKey: 'bullet',
+            maxSize: 50 // Limit the number of bullets that can exist at once
+        });
         
-        // Add colliders for bombs and gifts with platforms
+        // Add colliders for bombs, gifts, and bullets with platforms
         this.physics.add.collider(this.bombs, this.platforms);
         this.physics.add.collider(this.gifts, this.platforms);
+        this.physics.add.collider(this.bullets, this.platforms, this.bulletHitPlatform, null, this);
+        
+        // Bullets are cleaned up by resetBullets() method instead of world bounds event
         
         // Set up PlayroomKit player join handler
         onPlayerJoin((playerState) => this.addPlayer(playerState));
@@ -165,12 +185,15 @@ class GameScene extends Phaser.Scene {
             });
         }
         
-        // Music
+        // Music and sound effects
         this.music = this.sound.add('theme1');
         this.music.loop = true;
         this.music.play();
         
         this.lifelostSound = this.sound.add('lifelost');
+        this.shootSound = this.sound.add('shoot');
+        this.bulletHitSound = this.sound.add('bullethit');
+        this.bulletHitSound.setVolume(0.8); // Set volume to 80%
         
         // Add host status text
         this.hostText = this.add.text(16, 60, isHost() ? 'You are the host' : 'You are a client', {
@@ -196,6 +219,9 @@ class GameScene extends Phaser.Scene {
         
         // We'll check for restart events in the update method instead
         this.lastRestartSignal = null;
+
+        // Sync client state after physics has run to prevent race conditions
+        this.events.on('postupdate', this.clientSync, this);
     }
     
     createAnimations() {
@@ -290,9 +316,10 @@ class GameScene extends Phaser.Scene {
         this.physics.add.overlap(sprite, this.stars, this.collectStar, null, this);
         this.physics.add.collider(sprite, this.bombs, this.hitBomb, null, this);
         this.physics.add.collider(sprite, this.gifts, this.collectGift, null, this);
+        this.physics.add.overlap(sprite, this.bullets, this.bulletHitPlayer, null, this);
 
         // Create score text
-        const scoreX = playerIndex === 0 ? 16 : (this.screenWidth - 200);
+        const scoreX = playerIndex === 0 ? 16 : (this.screenWidth - 300);
         const scoreText = this.add.text(scoreX, 16, `${playerName}: 0`, { fontSize: '32px', fill: '#000' });
         scoreText.setStroke("black", 1);
 
@@ -308,7 +335,8 @@ class GameScene extends Phaser.Scene {
             score: 0,
             scoreText,
             name: playerName,
-            animPrefix: animPrefix // Store the initial animPrefix
+            animPrefix: animPrefix, // Store the initial animPrefix
+            lastFired: 0 // Track the last time this player fired a bullet
         });
 
         // Handle player quitting
@@ -324,7 +352,8 @@ class GameScene extends Phaser.Scene {
             playerState.setState("input", {
                 left: false,
                 right: false,
-                up: false
+                up: false,
+                fire: false
             });
         }
     }
@@ -340,14 +369,16 @@ class GameScene extends Phaser.Scene {
             const input = {
                 left: this.cursors.left.isDown,
                 right: this.cursors.right.isDown,
-                up: this.cursors.up.isDown && localPlayer.sprite.body.touching.down
+                up: this.cursors.up.isDown && localPlayer.sprite.body.touching.down,
+                fire: this.cursors.space ? this.cursors.space.isDown : false
             };
             
             // Only update if input has changed
             const currentInput = localPlayer.state.getState("input") || {};
-            if (input.left !== currentInput.left || 
-                input.right !== currentInput.right || 
-                input.up !== currentInput.up) {
+            if (input.left !== currentInput.left ||
+                input.right !== currentInput.right ||
+                input.up !== currentInput.up ||
+                input.fire !== currentInput.fire) {
                 localPlayer.state.setState("input", input);
             }
         }
@@ -375,6 +406,11 @@ class GameScene extends Phaser.Scene {
                     player.sprite.setVelocityY(-330);
                 }
                 
+                // Handle shooting
+                if (input.fire) {
+                    this.fireBullet(player);
+                }
+                
                 // Sync player position
                 player.state.setState("position", {
                     x: player.sprite.x,
@@ -394,6 +430,7 @@ class GameScene extends Phaser.Scene {
             this.resetPlayers();
             this.resetBombs();
             this.resetGifts();
+            this.resetBullets();
             
             // Sync game state
             const starsState = this.stars.getChildren().map(star => ({
@@ -419,6 +456,19 @@ class GameScene extends Phaser.Scene {
                 velocityY: gift.body.velocity.y
             }));
             
+            // Add bullet state
+            const activeBullets = this.bullets.getChildren().filter(bullet => bullet.active);
+            const bulletsState = activeBullets.map(bullet => {
+                return {
+                    id: bullet.id, // Include unique ID
+                    x: bullet.x,
+                    y: bullet.y,
+                    velocityX: bullet.body.velocity.x,
+                    velocityY: bullet.body.velocity.y,
+                    ownerId: bullet.ownerId // Include the ID of the player who fired the bullet
+                };
+            });
+            
             // Add platform state
             const platformsState = this.platforms.getChildren().map(platform => ({
                 x: platform.x,
@@ -432,104 +482,116 @@ class GameScene extends Phaser.Scene {
                 stars: starsState,
                 bombs: bombsState,
                 gifts: giftsState,
+                bullets: bulletsState,
                 platforms: platformsState,
                 playerScores: this.players.map(player => ({
                     id: player.state.id,
                     score: player.score
                 }))
             });
-        } else {
-            // Clients update their local game state based on host state
+        }
+    }
+
+    clientSync() {
+        if (isHost()) {
+            return;
+        }
+        // Clients update their local game state based on host state
+        for (const player of this.players) {
+            const position = player.state.getState("position");
+            if (position) {
+                // Smoothly interpolate to the target position
+                player.sprite.x = Phaser.Math.Linear(player.sprite.x, position.x, 0.3);
+                player.sprite.y = Phaser.Math.Linear(player.sprite.y, position.y, 0.3);
+                
+                // Get the sprite key from player state
+                const spriteKey = player.state.getState("spriteKey");
+                
+                // Update the animation prefix based on the sprite key
+                if (spriteKey) {
+                    player.animPrefix = spriteKey === 'dude' ? '' : '2';
+                }
+                
+                // Update animations based on movement
+                const input = player.state.getState("input") || {};
+                if (input.left) {
+                    player.sprite.anims.play(`left${player.animPrefix}`, true);
+                } else if (input.right) {
+                    player.sprite.anims.play(`right${player.animPrefix}`, true);
+                } else {
+                    player.sprite.anims.play(`turn${player.animPrefix}`);
+                }
+                
+                // Update score from state
+                const score = player.state.getState("score");
+                if (score !== undefined && player.score !== score) {
+                    player.score = score;
+                    player.scoreText.setText(`${player.name}: ${player.score}`);
+                }
+            }
+        }
+        
+        // Update game objects based on host state
+        const gameState = Playroom.getState("gameState");
+        
+        // Update player sprite mapping from host state
+        const mapping = Playroom.getState("playerSpriteMapping");
+        if (mapping) {
+            playerSpriteMapping = mapping;
+
+            // Update player sprites based on the mapping
             for (const player of this.players) {
-                const position = player.state.getState("position");
-                if (position) {
-                    // Smoothly interpolate to the target position
-                    player.sprite.x = Phaser.Math.Linear(player.sprite.x, position.x, 0.3);
-                    player.sprite.y = Phaser.Math.Linear(player.sprite.y, position.y, 0.3);
-                    
-                    // Get the sprite key from player state
-                    const spriteKey = player.state.getState("spriteKey");
-                    
-                    // Update the animation prefix based on the sprite key
-                    if (spriteKey) {
-                        player.animPrefix = spriteKey === 'dude' ? '' : '2';
-                    }
-                    
-                    // Update animations based on movement
-                    const input = player.state.getState("input") || {};
-                    if (input.left) {
-                        player.sprite.anims.play(`left${player.animPrefix}`, true);
-                    } else if (input.right) {
-                        player.sprite.anims.play(`right${player.animPrefix}`, true);
-                    } else {
-                        player.sprite.anims.play(`turn${player.animPrefix}`);
-                    }
-                    
-                    // Update score from state
-                    const score = player.state.getState("score");
-                    if (score !== undefined && player.score !== score) {
-                        player.score = score;
-                        player.scoreText.setText(`${player.name}: ${player.score}`);
-                    }
+                const playerId = player.state.id;
+                const assignedSpriteKey = playerSpriteMapping[playerId];
+
+                if (assignedSpriteKey && player.sprite.texture.key !== assignedSpriteKey) {
+                    // If the assigned sprite key is different from the current one, update the texture
+                    player.sprite.setTexture(assignedSpriteKey);
+                    console.log(`Client: Updated sprite texture for player ${playerId} to ${assignedSpriteKey}`);
                 }
+
+                // Always update animation prefix based on the current sprite key
+                player.animPrefix = player.sprite.texture.key === 'dude' ? '' : '2';
+            }
+        }
+
+        if (gameState) {
+            // Update stars
+            if (gameState.stars && gameState.stars.length > 0) {
+                this.updateStarsFromState(gameState.stars);
             }
             
-            // Update game objects based on host state
-            const gameState = Playroom.getState("gameState");
-            
-            // Update player sprite mapping from host state
-            const mapping = Playroom.getState("playerSpriteMapping");
-            if (mapping) {
-                playerSpriteMapping = mapping;
-
-                // Update player sprites based on the mapping
-                for (const player of this.players) {
-                    const playerId = player.state.id;
-                    const assignedSpriteKey = playerSpriteMapping[playerId];
-
-                    if (assignedSpriteKey && player.sprite.texture.key !== assignedSpriteKey) {
-                        // If the assigned sprite key is different from the current one, update the texture
-                        player.sprite.setTexture(assignedSpriteKey);
-                        console.log(`Client: Updated sprite texture for player ${playerId} to ${assignedSpriteKey}`);
-                    }
-
-                    // Always update animation prefix based on the current sprite key
-                    player.animPrefix = player.sprite.texture.key === 'dude' ? '' : '2';
-                }
+            // Update bombs
+            if (gameState.bombs && gameState.bombs.length > 0) {
+                this.updateBombsFromState(gameState.bombs);
             }
-
-            if (gameState) {
-                // Update stars
-                if (gameState.stars && gameState.stars.length > 0) {
-                    this.updateStarsFromState(gameState.stars);
-                }
-                
-                // Update bombs
-                if (gameState.bombs && gameState.bombs.length > 0) {
-                    this.updateBombsFromState(gameState.bombs);
-                }
-                
-                // Update gifts
-                if (gameState.gifts && gameState.gifts.length > 0) {
-                    this.updateGiftsFromState(gameState.gifts);
-                }
-                
-                // Update platforms
-                if (gameState.platforms && gameState.platforms.length > 0) {
-                    this.updatePlatformsFromState(gameState.platforms);
-                }
-                
-                // Update player scores from game state
-                if (gameState.playerScores && gameState.playerScores.length > 0) {
-                    this.updatePlayerScoresFromState(gameState.playerScores);
-                }
-                
-                // Check for restart signal
-                const restartSignal = Playroom.getState("gameRestart");
-                if (restartSignal && restartSignal !== this.lastRestartSignal) {
-                    this.lastRestartSignal = restartSignal;
-                    this.handleGameRestart();
-                }
+            
+            // Update gifts
+            if (gameState.gifts && gameState.gifts.length > 0) {
+                this.updateGiftsFromState(gameState.gifts);
+            }
+            
+            // Update bullets
+            if (gameState.bullets && gameState.bullets.length > 0) {
+                console.log('Client receiving', gameState.bullets.length, 'bullets from host');
+                this.updateBulletsFromState(gameState.bullets);
+            }
+            
+            // Update platforms
+            if (gameState.platforms && gameState.platforms.length > 0) {
+                this.updatePlatformsFromState(gameState.platforms);
+            }
+            
+            // Update player scores from game state
+            if (gameState.playerScores && gameState.playerScores.length > 0) {
+                this.updatePlayerScoresFromState(gameState.playerScores);
+            }
+            
+            // Check for restart signal```
+            const restartSignal = Playroom.getState("gameRestart");
+            if (restartSignal && restartSignal !== this.lastRestartSignal) {
+                this.lastRestartSignal = restartSignal;
+                this.handleGameRestart();
             }
         }
     }
@@ -571,13 +633,7 @@ class GameScene extends Phaser.Scene {
         });
     }
     
-    updateBombsFromState(bombsState) {
-        // Remove excess bombs
-        while (this.bombs.getChildren().length > bombsState.length) {
-            const bomb = this.bombs.getChildren()[this.bombs.getChildren().length - 1];
-            bomb.destroy();
-        }
-        
+    updateBombsFromState(bombsState) {        
         // Update existing bombs and create/remove based on host state
         const bombs = this.bombs.getChildren();
         const bombsStateMap = new Map(bombsState.map(bomb => [bomb.id, bomb]));
@@ -615,13 +671,7 @@ class GameScene extends Phaser.Scene {
         });
     }
     
-    updateGiftsFromState(giftsState) {
-        // Remove excess gifts
-        while (this.gifts.getChildren().length > giftsState.length) {
-            const gift = this.gifts.getChildren()[this.gifts.getChildren().length - 1];
-            gift.destroy();
-        }
-        
+    updateGiftsFromState(giftsState) {        
         // Update existing gifts and create/remove based on host state
         const gifts = this.gifts.getChildren();
         const giftsStateMap = new Map(giftsState.map(gift => [gift.id, gift]));
@@ -659,6 +709,57 @@ class GameScene extends Phaser.Scene {
         });
     }
     
+    updateBulletsFromState(bulletsState) {        
+        // Update existing bullets and create/remove based on host state
+        const bullets = this.bullets.getChildren();
+        const bulletsStateMap = new Map(bulletsState.map(bullet => [bullet.id, bullet]));
+        
+        // Remove bullets that no longer exist on the host
+        for (let i = bullets.length - 1; i >= 0; i--) {
+            const bullet = bullets[i];
+            if (!bulletsStateMap.has(bullet.id)) {
+                bullet.destroy();
+            }
+        }
+        
+        // Update existing bullets or create new ones
+        bulletsState.forEach(bulletState => {
+            // If this bullet was predictively destroyed on this client, ignore updates for it.
+            if (!isHost() && this.locallyDestroyedBullets.has(bulletState.id)) {
+                return; // Skip
+            }
+
+            let bullet = bullets.find(b => b.id === bulletState.id);
+            
+            // If bullet doesn't exist, create it
+            if (!bullet) {
+                bullet = this.bullets.create(bulletState.x, bulletState.y, 'bullet');
+                bullet.id = bulletState.id; // Assign the unique ID
+                bullet.ownerId = bulletState.ownerId; // Assign the owner ID
+                console.log('Client: Setting bullet ownerId to:', bullet.ownerId, 'from bulletState');
+                bullet.setActive(true);
+                bullet.setVisible(true);
+                bullet.body.enable = true; // Re-enable the physics body
+                bullet.setScale(0.5); // Scale down the bullet
+                bullet.body.setAllowGravity(false); // Disable gravity for bullets
+                bullet.setCollideWorldBounds(false); // Don't collide with world bounds, let resetBullets handle cleanup
+                bullet.body.onWorldBounds = false;
+                
+                // Make the bullet's collision box smaller vertically to avoid platform collisions
+                bullet.body.setSize(bullet.width * 0.5, bullet.height * 0.3); // Reduce height to 30% of original
+                
+                // Add platform collider only (player colliders are handled by the group collision in addPlayer)
+                this.physics.add.collider(bullet, this.platforms, this.bulletHitPlatform, null, this);
+            }
+            
+            bullet.x = bulletState.x;
+            bullet.y = bulletState.y;
+            bullet.ownerId = bulletState.ownerId; // Ensure ownerId is always updated
+            bullet.body.velocity.x = bulletState.velocityX;
+            bullet.body.velocity.y = bulletState.velocityY;
+        });
+    }
+    
     // Utility methods
     spawnGift() {
         const x = Phaser.Math.Between(0, 1000);
@@ -685,6 +786,140 @@ class GameScene extends Phaser.Scene {
         
         // Assign a unique ID
         bomb.id = this.nextBombId++;
+    }
+
+    // Bullet mechanics
+    fireBullet(player) {
+        // Check cooldown
+        const time = this.time.now;
+        if (time < player.lastFired + this.bulletCooldown) {
+            return false; // Still in cooldown
+        }
+        
+        // Update last fired time
+        player.lastFired = time;
+        
+        // Determine bullet position and velocity based on player direction
+        const playerSprite = player.sprite;
+        // Better way to determine facing direction based on last movement
+        const input = player.state.getState("input") || {};
+        const facingRight = input.right || (!input.left && !input.right);
+        const bulletSpeed = 400;
+        
+        // Position the bullet far enough away from the player to avoid collision
+        const bulletX = facingRight ? playerSprite.x + 40 : playerSprite.x - 40;
+        const bulletY = playerSprite.y - 4; // Position bullet at player's center level
+        
+        // Get a bullet from the pool
+        const bullet = this.bullets.create(bulletX, bulletY, 'bullet');
+                
+        // Set up the bullet
+        bullet.setActive(true);
+        bullet.setVisible(true);
+        bullet.body.enable = true; // Re-enable the physics body
+        bullet.setScale(0.5); // Scale down the bullet
+        bullet.setVelocityX(facingRight ? bulletSpeed : -bulletSpeed);
+        bullet.setVelocityY(0); // Set vertical velocity to 0
+        bullet.body.setAllowGravity(false); // Disable gravity for bullets
+        bullet.setCollideWorldBounds(false); // Don't collide with world bounds, let resetBullets handle cleanup
+        bullet.body.onWorldBounds = false;
+        
+        // Make the bullet's collision box smaller vertically to avoid platform collisions
+        bullet.body.setSize(bullet.width * 0.5, bullet.height * 0.3); // Reduce height to 30% of original
+        
+        // Assign a unique ID and owner to the bullet
+        bullet.id = this.nextBulletId++;
+        bullet.ownerId = player.state.id;
+        
+        // Play shoot sound
+        this.shootSound.play();
+        
+        return true;
+    }
+    
+    bulletHitPlatform(bullet, platform) {
+        // Destroy the bullet when it hits a platform
+        bullet.ownerId = null; // Clear the owner ID
+        bullet.id = null; // Clear the bullet ID
+        bullet.disableBody(true, true);
+        
+        // Play hit sound
+        this.bulletHitSound.play();
+    }
+    
+    bulletHitPlayer(playerSprite, bullet) {
+        const hitPlayer = this.players.find(p => p.sprite === playerSprite);
+
+        // If the bullet has no owner, or the hit player can't be found, do nothing.
+        if (!bullet.ownerId || !hitPlayer) {
+            return;
+        }
+
+        // Prevent the bullet from hitting the player who fired it.
+        if (bullet.ownerId === hitPlayer.state.id) {
+            return;
+        }
+        
+        // The bullet has hit a valid target.
+        const shooterId = bullet.ownerId;
+
+        // On clients, keep track of the locally destroyed bullet to prevent resurrection
+        if (!isHost()) {
+            this.locallyDestroyedBullets.add(bullet.id);
+        }
+
+        // Destroy the bullet immediately for local feedback
+        bullet.destroy();
+        
+        // Play hit sound
+        this.bulletHitSound.play();
+        
+        // Apply visual effect to the hit player
+        playerSprite.setTint(0xff9900);
+        
+        // Shake the player sprite
+        this.tweens.add({
+            targets: playerSprite,
+            x: playerSprite.x + 10,
+            ease: 'Power1',
+            duration: 50,
+            yoyo: true,
+            repeat: 3
+        });
+        
+        // Reset tint after a delay
+        this.time.delayedCall(500, () => this.resetTint(playerSprite), [], this);
+        
+        // Only the host should handle score updates and state changes.
+        if (isHost()) {
+            if (hitPlayer) {
+                hitPlayer.score -= 20;
+
+                if (hitPlayer.score < 0){
+                    hitPlayer.score = 0
+                }
+
+                hitPlayer.scoreText.setText(`${hitPlayer.name}: ${hitPlayer.score}`);
+                hitPlayer.scoreText.setBackgroundColor("rgba(255, 165, 0, 0.3)");
+                
+                // Sync shooter score
+                hitPlayer.state.setState("score", hitPlayer.score);
+                
+                this.time.delayedCall(1000, () => this.resetText(hitPlayer.scoreText), [], this);
+            }
+        }
+    }
+    
+    // Handle bullet world boundary collision
+    handleBulletWorldBounds() {
+        // Remove bullets that hit world boundaries
+        this.bullets.getChildren().forEach(bullet => {
+            if (bullet.body.blocked.left || bullet.body.blocked.right) {
+                bullet.setActive(false);
+                bullet.setVisible(false);
+                bullet.body.enable = false;
+            }
+        });
     }
     
     collectStar(playerSprite, star) {
@@ -838,6 +1073,23 @@ class GameScene extends Phaser.Scene {
         }
     }
     
+    resetBullets() {
+        // Iterate backward to safely remove bullets
+        const bullets = this.bullets.getChildren();
+        for (let i = bullets.length - 1; i >= 0; i--) {
+            const bullet = bullets[i];
+            
+            // Only deactivate bullets if they're active and truly off-screen
+            if (bullet.active && (bullet.y >= this.screenHeight + 50 || bullet.y <= -50 ||
+                bullet.x >= this.screenWidth + 50 || bullet.x <= -50 ||
+                bullet.body.blocked.left || bullet.body.blocked.right)) {
+                bullet.ownerId = null; // Clear the owner ID
+                bullet.id = null; // Clear the bullet ID
+                bullet.disableBody(true, true);
+            }
+        }
+    }
+    
     // Restart game functionality
     restartGame() {
         if (isHost()) {
@@ -868,6 +1120,9 @@ class GameScene extends Phaser.Scene {
         
         // Clear all bombs
         this.bombs.clear(true, true);
+        
+        // Clear all bullets
+        this.bullets.clear(true, true);
         
         // Reset all stars
         this.stars.clear(true, true);
@@ -907,15 +1162,17 @@ class GameScene extends Phaser.Scene {
             this.physics.add.collider(player.sprite, this.platforms);
             this.physics.add.overlap(player.sprite, this.stars, this.collectStar, null, this);
             
-            // Re-add bomb and gift colliders
+            // Re-add bomb, gift, and bullet colliders
             this.physics.add.collider(player.sprite, this.bombs, this.hitBomb, null, this);
             this.physics.add.collider(player.sprite, this.gifts, this.collectGift, null, this);
+            this.physics.add.overlap(player.sprite, this.bullets, this.bulletHitPlayer, null, this);
         }
         
         // Reset counters
         if (isHost()) {
             this.nextGiftId = 0;
             this.nextBombId = 0;
+            this.nextBulletId = 0;
         }
         
         // Remove notification after a delay
@@ -945,6 +1202,7 @@ class GameScene extends Phaser.Scene {
             }
         });
     }
+    
 }
 
 // Game configuration
